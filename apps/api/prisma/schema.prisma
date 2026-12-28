@@ -27,6 +27,7 @@ model User {
   createdAt       DateTime  @default(now())
   sessions        Session[]
   professional    Professional?
+  tokens          EmailToken[]
 }
 model Session {
   tokenHash String   @id
@@ -45,4 +46,12 @@ model Professional {
   publishedAt DateTime?
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@index([publishedAt, state, city])
+}
+model EmailToken {
+  tokenHash String   @id
+  userId    String
+  purpose   String
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, purpose])
 }

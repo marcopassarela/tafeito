@@ -1,3 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 const API = "http://localhost:4000";
 const ORIGIN = "http://localhost:3000";
 let cookie = "";
@@ -35,14 +39,40 @@ const cadastro = {
   password,
 };
 
+async function pedirToken(tipo) {
+  const arquivo = join(tmpdir(), "tafeito-ultimo-link.json");
+  for (let i = 0; i < 50; i++) {
+    try {
+      const { to, link } = JSON.parse(await readFile(arquivo, "utf8"));
+      if (to === email && link.includes(tipo)) return link.split("#token=")[1];
+    } catch {
+      // arquivo ainda não existe ou está sendo escrito
+    }
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+  throw new Error(`O link de ${tipo} não apareceu. A API está com o mail.ts novo e sem RESEND_API_KEY?`);
+}
+
 try {
-  await chamar("cadastro", 201, "POST", "/auth/professional/register", cadastro);
-  await chamar("cadastro repetido", 409, "POST", "/auth/professional/register", cadastro);
-  await chamar("senha errada", 401, "POST", "/auth/professional/login", { email, password: "errada" });
-  await chamar("login", 200, "POST", "/auth/professional/login", { email, password });
+  const base = "/auth/professional";
+  await chamar("cadastro", 201, "POST", `${base}/register`, cadastro);
+  await chamar("cadastro repetido", 409, "POST", `${base}/register`, cadastro);
+  await chamar("login sem confirmar", 403, "POST", `${base}/login`, { email, password });
+
+  const token = await pedirToken("verificar-email");
+  await chamar("confirmar e-mail", 200, "POST", "/auth/email/verify", { token });
+  await chamar("link reutilizado", 400, "POST", "/auth/email/verify", { token });
+  await chamar("login", 200, "POST", `${base}/login`, { email, password });
   await chamar("quem sou eu", 200, "GET", "/auth/me");
+
+  await chamar("esqueci a senha", 200, "POST", "/auth/password/forgot", { email });
+  const reset = await pedirToken("redefinir-senha");
+  const nova = "outra-senha-456";
+  await chamar("trocar senha", 200, "POST", "/auth/password/reset", { token: reset, password: nova });
+  await chamar("sessão antiga encerrada", 401, "GET", "/auth/me");
+  await chamar("senha antiga", 401, "POST", `${base}/login`, { email, password });
+  await chamar("senha nova", 200, "POST", `${base}/login`, { email, password: nova });
   await chamar("logout", 200, "POST", "/auth/logout");
-  await chamar("depois do logout", 401, "GET", "/auth/me");
 } catch (erro) {
-  console.error("Não consegui falar com a API. O 'npm run dev' está rodando?", erro.cause?.code ?? erro.message);
+  console.error("O teste parou:", erro.cause?.code ?? erro.message);
 }

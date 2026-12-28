@@ -7,12 +7,13 @@ import helmet from "helmet";
 import { OAuth2Client } from "google-auth-library";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { ZodError } from "zod";
-import { googleSchema, loginSchema, registerSchema } from "./validation.js";
+import { emailSchema, googleSchema, loginSchema, registerSchema, resetSchema, tokenSchema } from "./validation.js";
+import type { Mailer } from "./mail.js";
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 const WEEK = 7 * 24 * 3600 * 1000;
 
-export function createApp(db: PrismaClient, webOrigin: string, googleClientId: string) {
+export function createApp(db: PrismaClient, webOrigin: string, googleClientId: string, sendMail: Mailer) {
   const app = express();
   const google = new OAuth2Client();
   const cookieOpts = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
@@ -35,15 +36,77 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     res.cookie("sid", token, { ...cookieOpts, maxAge: WEEK });
   }
 
+  type Purpose = "verify" | "reset";
+  async function sendLink(user: { id: string; email: string }, purpose: Purpose) {
+    const token = randomBytes(32).toString("base64url");
+    const minutes = purpose === "verify" ? 24 * 60 : 30;
+    await db.emailToken.deleteMany({ where: { userId: user.id, purpose } });
+    await db.emailToken.create({
+      data: { tokenHash: hash(token), userId: user.id, purpose, expiresAt: new Date(Date.now() + minutes * 60_000) },
+    });
+    const [path, subject] = purpose === "verify"
+      ? ["verificar-email", "Confirme seu e-mail no Tafeito"]
+      : ["redefinir-senha", "Redefina sua senha no Tafeito"];
+    // o token vai no fragmento (#) para não aparecer em logs de servidor
+    await sendMail(user.email, subject, `${webOrigin}/${path}#token=${token}`);
+  }
+  const sendLater = (user: { id: string; email: string }, purpose: Purpose) =>
+    void sendLink(user, purpose).catch((e) => console.error("Falha ao enviar e-mail", e));
+
+  // consome o token: só a primeira chamada tem sucesso
+  async function useToken(token: string, purpose: Purpose) {
+    const where = { tokenHash: hash(token), purpose, expiresAt: { gt: new Date() } };
+    const found = await db.emailToken.findFirst({ where });
+    if (!found || (await db.emailToken.deleteMany({ where })).count !== 1) return null;
+    return found.userId;
+  }
+  const badLink = { error: "Link inválido ou expirado" };
+
+  app.post("/auth/email/verify", async (req, res) => {
+    const userId = await useToken(tokenSchema.parse(req.body).token, "verify");
+    if (!userId) return void res.status(400).json(badLink);
+    await db.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
+    res.json({ ok: true });
+  });
+
+  // respostas iguais exista ou não a conta
+  app.post("/auth/email/resend", async (req, res) => {
+    const user = await db.user.findUnique({ where: emailSchema.parse(req.body) });
+    if (user?.role === "PROFESSIONAL" && !user.emailVerifiedAt) sendLater(user, "verify");
+    res.json({ ok: true });
+  });
+
+  app.post("/auth/password/forgot", async (req, res) => {
+    const user = await db.user.findUnique({ where: emailSchema.parse(req.body) });
+    if (user?.role === "PROFESSIONAL") sendLater(user, "reset");
+    res.json({ ok: true });
+  });
+
+  app.post("/auth/password/reset", async (req, res) => {
+    const { token, password } = resetSchema.parse(req.body);
+    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+    const userId = await useToken(token, "reset");
+    if (!userId) return void res.status(400).json(badLink);
+    await db.$transaction([
+      db.user.update({
+        where: { id: userId },
+        data: { passwordHash, failedLogins: 0, lockedUntil: null, emailVerifiedAt: new Date() },
+      }),
+      db.session.deleteMany({ where: { userId } }),
+    ]);
+    res.json({ ok: true });
+  });
+
   app.post("/auth/professional/register", async (req, res) => {
     const { password, email, name, ...profile } = registerSchema.parse(req.body);
-    await db.user.create({
+    const created = await db.user.create({
       data: {
         role: "PROFESSIONAL", name, email,
         passwordHash: await argon2.hash(password, { type: argon2.argon2id }),
         professional: { create: profile },
       },
     });
+    sendLater(created, "verify");
     res.status(201).json({ ok: true });
   });
 
@@ -63,6 +126,8 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       }
       return void res.status(401).json({ error: "E-mail ou senha inválidos" });
     }
+    if (!user.emailVerifiedAt)
+      return void res.status(403).json({ error: "Confirme seu e-mail antes de entrar" });
     await db.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null } });
     await startSession(res, user.id);
     res.json({ ok: true });

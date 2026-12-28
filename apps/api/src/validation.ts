@@ -33,3 +33,6 @@ export const registerSchema = z.object({
 });
 export const loginSchema = z.object({ email, password: z.string().min(1).max(128) });
 export const googleSchema = z.object({ credential: z.string().min(1).max(4096) });
+export const emailSchema = z.object({ email });
+export const tokenSchema = z.object({ token: z.string().min(20).max(100) });
+export const resetSchema = tokenSchema.extend({ password: z.string().min(10).max(128) });
