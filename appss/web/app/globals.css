@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+:root { --bg: #f5f7f6; --card: #ffffff; --ink: #102f35; --muted: #52686c; --line: #d5dedd; color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0c2227; --card: #123038; --ink: #eef4f3; --muted: #9fb5b8; --line: #28484f; color-scheme: dark; }
+}
+body { background: var(--bg); color: var(--ink); font-family: "Bricolage Grotesque", system-ui, sans-serif; }
+
+@layer components {
+  .input { @apply w-full rounded-md border px-3 py-2.5 text-base; background: var(--card); border-color: var(--line); }
+  .btn { @apply inline-block rounded-md px-5 py-3 font-semibold text-center cursor-pointer disabled:opacity-60; background: #f2b705; color: #102f35; }
+  .link { @apply underline underline-offset-4 cursor-pointer; }
+  .muted { color: var(--muted); }
+}
+:focus-visible { outline: 3px solid #f2b705; outline-offset: 2px; }
