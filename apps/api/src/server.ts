@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaLibSQL } from "@prisma/adapter-libsql";
 import { createApp } from "./app.js";
-import { createMailer } from "./mail.js";
+import { createMailer } from "./services/mail.service.js";
 
 const env = (k: string) => {
   const v = process.env[k];

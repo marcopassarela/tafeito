@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { Form } from "@/components/form";
+import { Form } from "@/components/forms/form";
 import { api } from "@/lib/api";
 
 export default function Redefinir() {

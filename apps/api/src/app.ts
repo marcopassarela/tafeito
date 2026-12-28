@@ -7,8 +7,8 @@ import helmet from "helmet";
 import { OAuth2Client } from "google-auth-library";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { ZodError } from "zod";
-import { emailSchema, googleSchema, loginSchema, registerSchema, resetSchema, tokenSchema } from "./validation.js";
-import type { Mailer } from "./mail.js";
+import { emailSchema, googleSchema, loginSchema, registerSchema, resetSchema, tokenSchema } from "./validators/schemas.js";
+import type { Mailer } from "./services/mail.service.js";
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 const WEEK = 7 * 24 * 3600 * 1000;
