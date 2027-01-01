@@ -2,6 +2,7 @@ generator client {
   provider        = "prisma-client-js"
   previewFeatures = ["driverAdapters"]
 }
+
 datasource db {
   provider = "sqlite"
   url      = env("DATABASE_URL")
@@ -13,45 +14,244 @@ enum Role {
   ADMIN
 }
 
+enum ServicePropertyType {
+  HOUSE
+  BUILDING
+}
+
+enum ServiceUrgency {
+  LOW
+  MEDIUM
+  HIGH
+  EMERGENCY
+}
+
+enum ServiceRequestStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ServiceRequestInterestStatus {
+  PENDING
+  SELECTED
+  NOT_SELECTED
+}
+
+enum NotificationType {
+  SERVICE_REQUEST_INTEREST
+  SERVICE_REQUEST_SELECTED
+  SERVICE_REQUEST_NOT_SELECTED
+  SERVICE_REQUEST_COMPLETED
+  SERVICE_REQUEST_CANCELLED
+}
 
 model User {
-  id              String    @id @default(cuid())
+  id              String           @id @default(cuid())
   role            Role
   name            String
-  email           String    @unique
+  email           String           @unique
   passwordHash    String?
-  googleSub       String?   @unique
+  googleSub       String?          @unique
+  latitude        Float?
+  longitude       Float?
+  locationUpdatedAt DateTime?
   emailVerifiedAt DateTime?
-  failedLogins    Int       @default(0)
+  failedLogins    Int              @default(0)
   lockedUntil     DateTime?
-  createdAt       DateTime  @default(now())
+  createdAt       DateTime         @default(now())
   sessions        Session[]
   professional    Professional?
   tokens          EmailToken[]
+  reviewsGiven    Review[]
+  serviceRequests ServiceRequest[]
+  notifications   Notification[]
+  messages        ServiceMessage[]
 }
+
 model Session {
   tokenHash String   @id
   userId    String
   expiresAt DateTime
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
 }
+
+enum ProfessionalPlan {
+  ESSENCIAL
+  PROFISSIONAL
+  PREMIUM
+}
+
 model Professional {
-  userId      String    @id
-  tradeName   String
-  document    String    @unique
-  phone       String
-  city        String?
-  state       String?
-  publishedAt DateTime?
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  selectedPlan            ProfessionalPlan               @default(ESSENCIAL)
+  selectedPlanPriceCents  Int                            @default(2990)
+  userId                  String                         @id
+  tradeName               String
+  document                String                         @unique
+  phone                   String
+  professionalEmail       String?
+  category                String?
+  serviceRegion           String?
+  description             String?
+  avatarData              String?
+  city                    String?
+  state                   String?
+  street                  String?
+  neighborhood            String?
+  postalCode              String?
+  addressNumber           String?
+  referencePoint          String?
+  serviceRadius           Int                            @default(50)
+  latitude                Float?
+  longitude               Float?
+  locationUpdatedAt       DateTime?
+  publishedAt             DateTime?
+  user                    User                           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reviews                 Review[]
+  selectedServiceRequests ServiceRequest[]               @relation("SelectedProfessional")
+  serviceRequestInterests ServiceRequestInterest[]
+  photos                  ProfessionalPhoto[]
+  availability            ProfessionalAvailability[]
+  availabilityDates       ProfessionalAvailabilityDate[]
+
   @@index([publishedAt, state, city])
 }
+
+model ProfessionalPhoto {
+  id             String       @id @default(cuid())
+  professionalId String
+  data           String
+  createdAt      DateTime     @default(now())
+  professional   Professional @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
+
+  @@index([professionalId, createdAt])
+}
+
+model ProfessionalAvailability {
+  id             String       @id @default(cuid())
+  professionalId String
+  weekday        Int
+  startTime      String?
+  endTime        String?
+  professional   Professional @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
+
+  @@index([professionalId])
+}
+
+model ProfessionalAvailabilityDate {
+  id             String                                 @id @default(cuid())
+  professionalId String
+  date           String
+  isAvailable    Boolean
+  professional   Professional                           @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
+  intervals      ProfessionalAvailabilityDateInterval[]
+
+  @@unique([professionalId, date])
+  @@index([professionalId, date])
+}
+
+model ProfessionalAvailabilityDateInterval {
+  id        String                       @id @default(cuid())
+  dateId    String
+  startTime String
+  endTime   String
+  date      ProfessionalAvailabilityDate @relation(fields: [dateId], references: [id], onDelete: Cascade)
+
+  @@index([dateId])
+}
+
 model EmailToken {
   tokenHash String   @id
   userId    String
   purpose   String
   expiresAt DateTime
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId, purpose])
+}
+
+model Review {
+  id             String       @id @default(cuid())
+  professionalId String
+  clientId       String
+  rating         Float
+  comment        String?
+  createdAt      DateTime     @default(now())
+  professional   Professional @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
+  client         User         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([professionalId, clientId])
+  @@index([professionalId, createdAt])
+}
+
+model ServiceRequest {
+  id                     String                   @id @default(cuid())
+  clientId               String
+  description            String
+  contactPhone           String?
+  contactEmail           String?
+  category               String
+  propertyType           ServicePropertyType
+  urgency                ServiceUrgency           @default(MEDIUM)
+  status                 ServiceRequestStatus     @default(OPEN)
+  selectedProfessionalId String?
+  selectedAt             DateTime?
+  createdAt              DateTime                 @default(now())
+  client                 User                     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  selectedProfessional   Professional?            @relation("SelectedProfessional", fields: [selectedProfessionalId], references: [userId], onDelete: SetNull)
+  interests              ServiceRequestInterest[]
+  notifications          Notification[]
+  messages               ServiceMessage[]
+
+  @@index([createdAt])
+  @@index([category, urgency])
+  @@index([status, createdAt])
+  @@index([selectedProfessionalId])
+}
+
+model ServiceRequestInterest {
+  id               String                       @id @default(cuid())
+  serviceRequestId String
+  professionalId   String
+  status           ServiceRequestInterestStatus @default(PENDING)
+  createdAt        DateTime                     @default(now())
+  serviceRequest   ServiceRequest               @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  professional     Professional                 @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
+
+  @@unique([serviceRequestId, professionalId])
+  @@index([professionalId, createdAt])
+}
+
+model Notification {
+  id               String           @id @default(cuid())
+  userId           String
+  serviceRequestId String?
+  type             NotificationType
+  title            String
+  message          String
+  readAt           DateTime?
+  createdAt        DateTime         @default(now())
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceRequest   ServiceRequest?  @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+  @@index([serviceRequestId])
+}
+
+model ServiceMessage {
+  id               String         @id @default(cuid())
+  serviceRequestId String
+  senderId         String
+  body             String
+  createdAt        DateTime       @default(now())
+  expiresAt        DateTime
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  sender           User           @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([serviceRequestId, expiresAt, createdAt])
+  @@index([expiresAt])
 }

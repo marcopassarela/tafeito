@@ -8,7 +8,7 @@ export default function Redefinir() {
     <Form
       title="Nova senha"
       action="Salvar nova senha"
-      fields={[{ name: "password", label: "Nova senha (mínimo de 10 caracteres)", type: "password", autoComplete: "new-password", minLength: 10 }]}
+      fields={[{ name: "password", label: "Nova senha (mínimo de 10 caracteres)", type: "password", autoComplete: "new-password", minLength: 6 }]}
       onSubmit={async (v) => {
         const token = new URLSearchParams(location.hash.slice(1)).get("token") ?? "";
         await api("/auth/password/reset", { token, password: v.password });

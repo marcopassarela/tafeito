@@ -27,12 +27,13 @@ export const registerSchema = z.object({
   tradeName: z.string().trim().min(2).max(120),
   email,
   phone: z.string().transform((s) => s.replace(/\D/g, "")).pipe(z.string().min(10).max(11)),
-  document: z.string().transform((s) => s.replace(/[.\-/\s]/g, "").toUpperCase())
+  document: z.string().transform((s) => s.replace(/[^0-9a-z]/gi, "").toUpperCase())
     .refine(isValidDocument, "CPF/CNPJ inválido"),
-  password: z.string().min(10).max(128),
-});
-export const loginSchema = z.object({ email, password: z.string().min(1).max(128) });
+  password: z.string().min(6).max(128),
+  plan: z.enum(["ESSENCIAL", "PROFISSIONAL", "PREMIUM"]).default("ESSENCIAL"),
+}).strict();
+export const loginSchema = z.object({ identifier: z.string().trim().min(1).max(254), password: z.string().min(1).max(128) });
 export const googleSchema = z.object({ credential: z.string().min(1).max(4096) });
 export const emailSchema = z.object({ email });
 export const tokenSchema = z.object({ token: z.string().min(20).max(100) });
-export const resetSchema = tokenSchema.extend({ password: z.string().min(10).max(128) });
+export const resetSchema = tokenSchema.extend({ password: z.string().min(6).max(128) });

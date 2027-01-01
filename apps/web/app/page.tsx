@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Image from "next/image";
 
 const categories = [
   ["⌂", "Casa e reforma", "Encanadores, pintores e pedreiros"],
@@ -26,8 +27,39 @@ export default function Home() {
       <div className="hero-panel" aria-label="Prévia da plataforma Tafeito">
         <span className="eyebrow">Uma experiência mais simples</span>
         <div className="mock-window">
-          <div className="mock-top"><i className="mock-dot" /><i className="mock-dot" /><i className="mock-dot" /></div>
-          <div className="mock-body"><div className="mock-line short" /><div className="mock-line" /><div className="mock-cards"><div className="mock-card" /><div className="mock-card" /><div className="mock-card" /><div className="mock-card" /></div></div>
+          <div className="demo-nav">
+            <Image src="/brand/logo-tafeito.png" alt="Tafeito" width={44} height={44} className="demo-nav-logo" />
+            <div className="demo-nav-links"><span>Início</span><span>Profissionais</span><span>Como funciona</span></div>
+            <span className="demo-login">Entrar</span>
+          </div>
+          <div className="demo-content">
+            <div className="demo-heading">
+              <div><strong>Profissionais perto de você</strong><span>Encontre quem pode ajudar.</span></div>
+              <small>EXEMPLO VISUAL</small>
+            </div>
+            <div className="demo-professionals">
+              <article className="demo-professional">
+                <img src="/demo-profissionais/rafael.jpg" alt="Foto ilustrativa de Rafael Mendes" />
+                <div className="demo-info"><strong>Rafael Mendes</strong><span>Eletricista</span><small>Criciúma, SC</small></div>
+                <div className="demo-rating"><b>★ 4,9</b><small>(28)</small></div>
+              </article>
+              <article className="demo-professional">
+                <img src="/demo-profissionais/ana.jpg" alt="Foto ilustrativa de Ana Clara Souza" />
+                <div className="demo-info"><strong>Ana Clara Souza</strong><span>Limpeza residencial</span><small>Tubarão, SC</small></div>
+                <div className="demo-rating"><b>★ 5,0</b><small>(19)</small></div>
+              </article>
+              <article className="demo-professional">
+                <img src="/demo-profissionais/lucas.jpg" alt="Foto ilustrativa de Lucas Ferreira" />
+                <div className="demo-info"><strong>Lucas Ferreira</strong><span>Encanador</span><small>Içara, SC</small></div>
+                <div className="demo-rating"><b>★ 4,8</b><small>(16)</small></div>
+              </article>
+              <article className="demo-professional">
+                <img src="/demo-profissionais/mariana.jpg" alt="Foto ilustrativa de Mariana Costa" />
+                <div className="demo-info"><strong>Mariana Costa</strong><span>Pintura residencial</span><small>Araranguá, SC</small></div>
+                <div className="demo-rating"><b>★ 4,9</b><small>(32)</small></div>
+              </article>
+            </div>
+          </div>
         </div>
       </div>
     </section>

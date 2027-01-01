@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS "ProfessionalAvailability_professionalId_weekday_key";
