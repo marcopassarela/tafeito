@@ -66,6 +66,13 @@ export default function Entrar() {
   const [error, setError] = useState("");
   const [unverified, setUnverified] = useState("");
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const next = new URLSearchParams(window.location.search).get("next") ?? "";
+
+    if (next.startsWith("/profissionais?professional=")) {
+      setMode("client");
+    }
+  }, []);
 
   useEffect(() => {
     const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
