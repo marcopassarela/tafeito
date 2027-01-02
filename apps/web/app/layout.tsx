@@ -1,10 +1,10 @@
 import "./globals.css";
-import { SiteShell } from "@/components/layout/site-shell";
+import { ConditionalSiteShell } from "@/components/layout/conditional-site-shell";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Tafeito | Conectando pessoas a bons profissionais",
-  description: "Encontre profissionais e conecte-se a bons serviços.",
+  description: "Encontre profissionais e conecte-se a bons serviÃ§os.",
   applicationName: "Tafeito",
   manifest: "/manifest.webmanifest",
   icons: {
@@ -21,7 +21,7 @@ export default function RootLayout({
   return (
     <html lang="pt-BR">
       <body>
-        <SiteShell>{children}</SiteShell>
+        <ConditionalSiteShell>{children}</ConditionalSiteShell>
       </body>
     </html>
   );

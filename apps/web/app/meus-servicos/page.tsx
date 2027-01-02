@@ -20,7 +20,7 @@ type Professional = {
   tradeName: string;
   category: string | null;
   description: string | null;
-  avatarData: string | null;
+  avatarUrl: string | null;
   city: string | null;
   state: string | null;
   averageRating: number | null;
@@ -278,8 +278,8 @@ return (
                             >
                               <div className="my-professional-main">
                                 <div className="my-professional-avatar">
-                                  {professional.avatarData
-                                    ? <img src={professional.avatarData} alt={`Foto de ${professional.tradeName}`} />
+                                  {professional.avatarUrl
+                                    ? <img src={professional.avatarUrl} alt={`Foto de ${professional.tradeName}`} />
                                     : <span>{initials(professional.tradeName || professional.user.name)}</span>}
                                 </div>
                                 <div className="my-professional-info">
@@ -428,9 +428,9 @@ return (
 
             <div className="service-profile-header">
               <div className="my-professional-avatar service-profile-avatar">
-                {profileProfessional.avatarData ? (
+                {profileProfessional.avatarUrl ? (
                   <img
-                    src={profileProfessional.avatarData}
+                    src={profileProfessional.avatarUrl}
                     alt={`Foto de ${profileProfessional.tradeName || profileProfessional.user.name}`}
                   />
                 ) : (
@@ -552,9 +552,9 @@ return (
 
             <div className="service-confirm-professional">
               <div className="my-professional-avatar">
-                {professionalToConfirm.professional.avatarData ? (
+                {professionalToConfirm.professional.avatarUrl ? (
                   <img
-                    src={professionalToConfirm.professional.avatarData}
+                    src={professionalToConfirm.professional.avatarUrl}
                     alt=""
                   />
                 ) : (

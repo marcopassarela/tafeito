@@ -9,6 +9,10 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { ZodError, z } from "zod";
 import { emailSchema, googleSchema, loginSchema, registerSchema, resetSchema, tokenSchema } from "./validators/schemas.js";
 import type { Mailer } from "./services/mail.service.js";
+import {
+  readProfessionalImage,
+  storeProfessionalImage,
+} from "./services/photo-storage.service.js";
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 const WEEK = 7 * 24 * 3600 * 1000;
@@ -21,13 +25,22 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
 
   app.set("trust proxy", 1);
   app.use(helmet(), express.json({ limit: "7mb" }), cookie());
-  // CSRF: métodos que alteram estado só aceitam a origem do frontend
+  // CSRF: mÃƒÂ©todos que alteram estado sÃƒÂ³ aceitam a origem do frontend
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.get("origin") !== webOrigin)
-      return void res.status(403).json({ error: "Origem não permitida" });
+      return void res.status(403).json({ error: "Origem nÃƒÂ£o permitida" });
     next();
   });
   app.use("/auth", rateLimit({ windowMs: 15 * 60_000, limit: 120, standardHeaders: true, legacyHeaders: false }));
+  app.use("/ceo/access", rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false }));
+
+  const CEO_SESSION_MS = 8 * 60 * 60 * 1000;
+  const CEO_IDLE_MS = 5 * 60 * 1000;
+  const CEO_EMAIL = process.env.CEO_EMAIL?.trim().toLowerCase();
+  const CEO_USERNAME = process.env.CEO_USERNAME?.trim();
+  const CEO_PASSWORD_HASH = process.env.CEO_PASSWORD_HASH?.trim();
+  const CEO_PANEL_PATH = process.env.CEO_PANEL_PATH?.trim();
+  const CEO_PANEL_KEY = process.env.CEO_PANEL_KEY?.trim();
 
   async function startSession(res: Response, userId: string) {
     const token = randomBytes(32).toString("base64url");
@@ -40,7 +53,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
   type Purpose = "verify" | "reset";
   async function sendLink(user: { id: string; email: string }, purpose: Purpose) {
     const token = randomBytes(32).toString("base64url");
-    const minutes = purpose === "verify" ? 24 * 60 : 30;
+    const minutes = purpose === "verify" ? 24 * 60 : 10;
     await db.emailToken.deleteMany({ where: { userId: user.id, purpose } });
     await db.emailToken.create({
       data: { tokenHash: hash(token), userId: user.id, purpose, expiresAt: new Date(Date.now() + minutes * 60_000) },
@@ -48,20 +61,20 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     const [path, subject] = purpose === "verify"
       ? ["verificar-email", "Confirme seu e-mail no Tafeito"]
       : ["redefinir-senha", "Redefina sua senha no Tafeito"];
-    // o token vai no fragmento (#) para não aparecer em logs de servidor
-    await sendMail(user.email, subject, `${webOrigin}/${path}#token=${token}`);
+    // o token vai no fragmento (#) para nÃƒÂ£o aparecer em logs de servidor
+    await sendMail(user.email, subject, `${webOrigin}/${path}#token=${token}`, purpose);
   }
   const sendLater = (user: { id: string; email: string }, purpose: Purpose) =>
     void sendLink(user, purpose).catch((e) => console.error("Falha ao enviar e-mail", e));
 
-  // consome o token: só a primeira chamada tem sucesso
+  // consome o token: sÃƒÂ³ a primeira chamada tem sucesso
   async function useToken(token: string, purpose: Purpose) {
     const where = { tokenHash: hash(token), purpose, expiresAt: { gt: new Date() } };
     const found = await db.emailToken.findFirst({ where });
     if (!found || (await db.emailToken.deleteMany({ where })).count !== 1) return null;
     return found.userId;
   }
-  const badLink = { error: "Link inválido ou expirado" };
+  const badLink = { error: "Link invÃƒÂ¡lido ou expirado" };
 
   app.post("/auth/email/verify", async (req, res) => {
     const userId = await useToken(tokenSchema.parse(req.body).token, "verify");
@@ -70,7 +83,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     res.json({ ok: true });
   });
 
-  // respostas iguais exista ou não a conta
+  // respostas iguais exista ou nÃƒÂ£o a conta
   app.post("/auth/email/resend", async (req, res) => {
     const user = await db.user.findUnique({ where: emailSchema.parse(req.body) });
     if (user?.role === "PROFESSIONAL" && !user.emailVerifiedAt) sendLater(user, "verify");
@@ -146,7 +159,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
             data: { failedLogins: 0, lockedUntil: new Date(Date.now() + 15 * 60_000) },
           });
       }
-      return void res.status(401).json({ error: "E-mail ou senha inválidos" });
+      return void res.status(401).json({ error: "E-mail ou senha invÃƒÂ¡lidos" });
     }
     if (!user.emailVerifiedAt)
       return void res.status(403).json({ error: "Confirme seu e-mail antes de entrar" });
@@ -161,11 +174,11 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       .verifyIdToken({ idToken: credential, audience: googleClientId })
       .catch(() => null);
     const p = ticket?.getPayload();
-    if (!p?.email || !p.email_verified) return void res.status(401).json({ error: "Login Google inválido" });
+    if (!p?.email || !p.email_verified) return void res.status(401).json({ error: "Login Google invÃƒÂ¡lido" });
     let user = await db.user.findUnique({ where: { googleSub: p.sub } });
-    // não vincula automaticamente a uma conta existente com o mesmo e-mail
+    // nÃƒÂ£o vincula automaticamente a uma conta existente com o mesmo e-mail
     if (user && user.role !== "CLIENT") {
-      return void res.status(403).json({ error: "Esta conta não pertence ao acesso de cliente." });
+      return void res.status(403).json({ error: "Esta conta nÃƒÂ£o pertence ao acesso de cliente." });
     }
     if (!user) {
       const existingEmail = await db.user.findUnique({
@@ -173,7 +186,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       });
       if (existingEmail) {
         return void res.status(409).json({
-          error: "Este e-mail já está associado a outra conta.",
+          error: "Este e-mail jÃƒÂ¡ estÃƒÂ¡ associado a outra conta.",
         });
       }
     }    user ??= await db.user.create({
@@ -189,24 +202,19 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
 
   const professionalProfileSchema = z.object({
     tradeName: z.string().trim().min(2).max(120),
-    professionalEmail: z.string().trim().email("E-mail profissional inválido").max(160),
+    professionalEmail: z.string().trim().email("E-mail profissional invÃƒÂ¡lido").max(160),
     phone: z.string().transform((s) => s.replace(/\D/g, ""))
-      .pipe(z.string().regex(/^\d{10,11}$/, "Telefone inválido")),
+      .pipe(z.string().regex(/^\d{10,11}$/, "Telefone invÃƒÂ¡lido")),
     category: z.string().trim().min(2).max(80),
     serviceRegion: z.string().trim().min(2).max(160),
     street: z.string().trim().min(2, "Informe a rua").max(160),
     neighborhood: z.string().trim().min(2, "Informe o bairro").max(100),
     postalCode: z.string().transform((s) => s.replace(/\D/g, ""))
-      .pipe(z.string().regex(/^\d{8}$/, "CEP inválido")),
+      .pipe(z.string().regex(/^\d{8}$/, "CEP invÃƒÂ¡lido")),
     addressNumber: z.string().trim().max(20).optional().default(""),
-    referencePoint: z.string().trim().min(2, "Informe o ponto de referência").max(200),
+    referencePoint: z.string().trim().min(2, "Informe o ponto de referÃƒÂªncia").max(200),
     serviceRadius: z.number().int().min(1).max(100),
-    description: z.string().trim().min(2).max(200, "A descrição deve ter no máximo 200 caracteres"),
-    avatarData: z.string().max(5_500_000).nullable().optional()
-      .refine(
-        (value) => !value || /^data:image\/(jpeg|png|webp);base64,/.test(value),
-        "Imagem inválida"
-      ),
+    description: z.string().trim().min(2).max(200, "A descriÃƒÂ§ÃƒÂ£o deve ter no mÃƒÂ¡ximo 200 caracteres"),
   });
 
   app.get("/professional/profile", async (req, res) => {
@@ -219,15 +227,26 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
 
     if (session.user.role !== "PROFESSIONAL" || !session.user.professional)
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
+    const {
+      avatarData: _legacyAvatarData,
+      avatarPathname,
+      ...safeProfile
+    } = session.user.professional;
+
     res.json({
       name: session.user.name,
       email: session.user.email,
-      profile: session.user.professional,
+      profile: {
+        ...safeProfile,
+        avatarUrl: avatarPathname
+          ? `/api/media/professionals/${session.userId}/avatar`
+          : null,
+      },
     });
   });
 
@@ -241,7 +260,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
 
     if (session.user.role !== "PROFESSIONAL" || !session.user.professional)
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
@@ -260,7 +279,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       data.referencePoint &&
       data.serviceRadius &&
       data.description &&
-      data.avatarData
+      session.user.professional.avatarPathname
     );
 
     const profile = await db.professional.update({
@@ -273,7 +292,21 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       },
     });
 
-    res.json({ ok: true, profile });
+    const {
+      avatarData: _legacyAvatarData,
+      avatarPathname,
+      ...safeProfile
+    } = profile;
+
+    res.json({
+      ok: true,
+      profile: {
+        ...safeProfile,
+        avatarUrl: avatarPathname
+          ? `/api/media/professionals/${session.userId}/avatar`
+          : null,
+      },
+    });
   });
   const availabilitySchema = z.object({
   availability: z.array(z.object({
@@ -293,7 +326,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
@@ -306,7 +339,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
 
     res.json(professional);
   });
@@ -321,7 +354,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
@@ -331,10 +364,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
 
     if (professional.selectedPlan === "ESSENCIAL")
-      return void res.status(403).json({ error: "A agenda está disponível nos planos Profissional e Premium." });
+      return void res.status(403).json({ error: "A agenda estÃƒÂ¡ disponÃƒÂ­vel nos planos Profissional e Premium." });
 
     const data = availabilitySchema.parse(req.body);
 
@@ -343,13 +376,13 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
 
       if (new Set(weekdays).size !== weekdays.length)
         return void res.status(400).json({
-          error: "O plano Profissional permite apenas uma marcação por dia.",
+          error: "O plano Profissional permite apenas uma marcaÃƒÂ§ÃƒÂ£o por dia.",
         });
 
       for (const day of data.availability) {
         if (day.startTime || day.endTime)
           return void res.status(400).json({
-            error: "O plano Profissional permite marcar apenas os dias disponíveis.",
+            error: "O plano Profissional permite marcar apenas os dias disponÃƒÂ­veis.",
           });
       }
     }
@@ -363,12 +396,12 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
 
         if (!start || !end)
           return void res.status(400).json({
-            error: "Informe o horário inicial e final de cada intervalo.",
+            error: "Informe o horÃƒÂ¡rio inicial e final de cada intervalo.",
           });
 
         if (start >= end)
           return void res.status(400).json({
-            error: "O horário final deve ser posterior ao inicial.",
+            error: "O horÃƒÂ¡rio final deve ser posterior ao inicial.",
           });
 
         const items = grouped.get(day.weekday) ?? [];
@@ -387,7 +420,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
 
           if ((current.startTime ?? "") < (previous.endTime ?? "")) {
             return void res.status(400).json({
-              error: "Existem horários sobrepostos no mesmo dia. Ajuste os intervalos.",
+              error: "Existem horÃƒÂ¡rios sobrepostos no mesmo dia. Ajuste os intervalos.",
             });
           }
         }
@@ -415,12 +448,12 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
   });
   const availabilityDateSchema = z.object({
     date: z.string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Informe uma data válida.")
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Informe uma data vÃƒÂ¡lida.")
       .refine((value) => {
         const parsed = new Date(`${value}T00:00:00.000Z`);
         return !Number.isNaN(parsed.getTime()) &&
           parsed.toISOString().slice(0, 10) === value;
-      }, "Informe uma data válida."),
+      }, "Informe uma data vÃƒÂ¡lida."),
     isAvailable: z.boolean(),
     intervals: z.array(z.object({
       startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
@@ -438,7 +471,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
@@ -448,10 +481,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
     if (professional.selectedPlan === "ESSENCIAL")
       return void res.status(403).json({
-        error: "As exceções por data estão disponíveis nos planos Profissional e Premium.",
+        error: "As exceÃƒÂ§ÃƒÂµes por data estÃƒÂ£o disponÃƒÂ­veis nos planos Profissional e Premium.",
       });
 
     const availabilityDates = await db.professionalAvailabilityDate.findMany({
@@ -475,7 +508,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
@@ -485,28 +518,28 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
     if (professional.selectedPlan === "ESSENCIAL")
       return void res.status(403).json({
-        error: "As exceções por data estão disponíveis nos planos Profissional e Premium.",
+        error: "As exceÃƒÂ§ÃƒÂµes por data estÃƒÂ£o disponÃƒÂ­veis nos planos Profissional e Premium.",
       });
 
     const data = availabilityDateSchema.parse(req.body);
 
     if (professional.selectedPlan === "PROFISSIONAL" && data.intervals.length > 0)
       return void res.status(400).json({
-        error: "O plano Profissional permite apenas marcar a data como disponível ou indisponível.",
+        error: "O plano Profissional permite apenas marcar a data como disponÃƒÂ­vel ou indisponÃƒÂ­vel.",
       });
 
     if (professional.selectedPlan === "PREMIUM") {
       if (data.isAvailable && data.intervals.length === 0)
         return void res.status(400).json({
-          error: "Informe pelo menos um intervalo para uma data disponível.",
+          error: "Informe pelo menos um intervalo para uma data disponÃƒÂ­vel.",
         });
 
       if (!data.isAvailable && data.intervals.length > 0)
         return void res.status(400).json({
-          error: "Uma data indisponível não pode ter horários.",
+          error: "Uma data indisponÃƒÂ­vel nÃƒÂ£o pode ter horÃƒÂ¡rios.",
         });
 
       const sorted = [...data.intervals].sort((a, b) =>
@@ -516,12 +549,12 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       for (let index = 0; index < sorted.length; index++) {
         if (sorted[index].startTime >= sorted[index].endTime)
           return void res.status(400).json({
-            error: "O horário final deve ser posterior ao inicial.",
+            error: "O horÃƒÂ¡rio final deve ser posterior ao inicial.",
           });
 
         if (index > 0 && sorted[index].startTime < sorted[index - 1].endTime)
           return void res.status(400).json({
-            error: "Existem horários sobrepostos nessa data.",
+            error: "Existem horÃƒÂ¡rios sobrepostos nessa data.",
           });
       }
     }
@@ -563,14 +596,14 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
     const date = String(req.params.date);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
         new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) !== date)
-      return void res.status(400).json({ error: "Data inválida" });
+      return void res.status(400).json({ error: "Data invÃƒÂ¡lida" });
 
     const professional = await db.professional.findUnique({
       where: { userId: session.userId },
@@ -578,10 +611,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
     if (professional.selectedPlan === "ESSENCIAL")
       return void res.status(403).json({
-        error: "As exceções por data estão disponíveis nos planos Profissional e Premium.",
+        error: "As exceÃƒÂ§ÃƒÂµes por data estÃƒÂ£o disponÃƒÂ­veis nos planos Profissional e Premium.",
       });
 
     await db.professionalAvailabilityDate.deleteMany({
@@ -596,7 +629,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     comment: z.string().trim().max(500).optional(),
   });
 
-  // Catálogo público: somente perfis completos, publicados e com e-mail confirmado.
+  // CatÃƒÂ¡logo pÃƒÂºblico: somente perfis completos, publicados e com e-mail confirmado.
   app.get("/professionals", async (req, res) => {
     const q = String(req.query.q ?? "").trim();
     const category = String(req.query.category ?? "").trim();
@@ -668,7 +701,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         latitude: true,
         longitude: true,
         description: true,
-        avatarData: true,
+        avatarPathname: true,
         city: true,
         state: true,
         selectedPlan: true,
@@ -767,22 +800,19 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       const {
         latitude: _latitude,
         longitude: _longitude,
+        avatarPathname,
         ...publicItem
       } = item;
 
       return {
         ...publicItem,
+        avatarUrl: avatarPathname ? `/api/media/professionals/${item.userId}/avatar` : null,
         distanceKm: distanceKm === null ? null : Math.round(distanceKm * 10) / 10,
         searchRadiusKm: appliedRadiusKm,
         rating: statsById.get(item.userId)?.average ?? 0,
         reviewCount: statsById.get(item.userId)?.count ?? 0,
       };
     }));
-  });
-
-  const professionalPhotoSchema = z.object({
-    data: z.string().max(700_000)
-      .regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/, "Imagem inválida"),
   });
 
   const photoLimits = {
@@ -801,7 +831,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
@@ -810,52 +840,90 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       select: { selectedPlan: true },
     });
     if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
 
     const photos = await db.professionalPhoto.findMany({
       where: { professionalId: session.userId },
       orderBy: { createdAt: "asc" },
-      select: { id: true, data: true, createdAt: true },
+      select: { id: true, pathname: true, data: true, createdAt: true },
     });
 
-    res.json({ photos, limit: photoLimits[professional.selectedPlan] });
+    res.json({
+      photos: photos.map(({ id, pathname, data, createdAt }) => ({
+        id,
+        url: pathname ? `/api/media/photos/${id}` : data,
+        createdAt,
+      })),
+      limit: photoLimits[professional.selectedPlan],
+    });
   });
 
-  app.post("/professional/photos", async (req, res) => {
-    const token: unknown = req.cookies.sid;
-    const session = typeof token === "string"
-      ? await db.session.findUnique({
-          where: { tokenHash: hash(token) },
-          include: { user: { select: { role: true } } },
-        })
-      : null;
+  app.post(
+    "/professional/photos",
+    express.raw({ type: "image/webp", limit: "1.5mb" }),
+    async (req, res) => {
+      const token: unknown = req.cookies.sid;
+      const session = typeof token === "string"
+        ? await db.session.findUnique({
+            where: { tokenHash: hash(token) },
+            include: { user: { select: { role: true } } },
+          })
+        : null;
 
-    if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
-    if (session.user.role !== "PROFESSIONAL")
-      return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
+      if (!session || session.expiresAt < new Date())
+        return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
+      if (session.user.role !== "PROFESSIONAL")
+        return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
+      if (!Buffer.isBuffer(req.body) || !req.body.length)
+        return void res.status(400).json({ error: "Envie uma imagem WebP vÃƒÂ¡lida." });
 
-    const { data } = professionalPhotoSchema.parse(req.body);
-    const professional = await db.professional.findUnique({
-      where: { userId: session.userId },
-      select: { selectedPlan: true },
-    });
-    if (!professional)
-      return void res.status(404).json({ error: "Perfil profissional não encontrado" });
+      const professional = await db.professional.findUnique({
+        where: { userId: session.userId },
+        select: { selectedPlan: true },
+      });
+      if (!professional)
+        return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
 
-    const limit = photoLimits[professional.selectedPlan];
-    const count = await db.professionalPhoto.count({
-      where: { professionalId: session.userId },
-    });
-    if (count >= limit)
-      return void res.status(409).json({ error: `Limite de ${limit} fotos do seu plano atingido.` });
+      const limit = photoLimits[professional.selectedPlan];
+      const count = await db.professionalPhoto.count({
+        where: { professionalId: session.userId },
+      });
+      if (count >= limit)
+        return void res.status(409).json({ error: `Limite de ${limit} fotos do seu plano atingido.` });
 
-    const photo = await db.professionalPhoto.create({
-      data: { professionalId: session.userId, data },
-      select: { id: true, data: true, createdAt: true },
-    });
-    res.status(201).json({ photo, limit });
-  });
+      const stored = await storeProfessionalImage(
+        db,
+        session.userId,
+        req.body,
+        "gallery",
+      );
+
+      try {
+        const photo = await db.professionalPhoto.create({
+          data: {
+            professionalId: session.userId,
+            pathname: stored.pathname,
+          },
+          select: { id: true, createdAt: true },
+        });
+
+        res.status(201).json({
+          photo: {
+            ...photo,
+            url: `/api/media/photos/${photo.id}`,
+          },
+          limit,
+        });
+      } catch (error) {
+        await db.pendingBlobDeletion.upsert({
+          where: { pathname: stored.pathname },
+          create: { pathname: stored.pathname },
+          update: {},
+        });
+        throw error;
+      }
+    },
+  );
 
   app.delete("/professional/photos/:id", async (req, res) => {
     const token: unknown = req.cookies.sid;
@@ -867,19 +935,200 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     if (session.user.role !== "PROFESSIONAL")
       return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
 
-    const deleted = await db.professionalPhoto.deleteMany({
+    const photo = await db.professionalPhoto.findFirst({
       where: { id: req.params.id, professionalId: session.userId },
+      select: { id: true, pathname: true },
     });
-    if (!deleted.count)
-      return void res.status(404).json({ error: "Foto não encontrada" });
+
+    if (!photo)
+      return void res.status(404).json({ error: "Foto nÃƒÂ£o encontrada" });
+
+    await db.$transaction(async (tx) => {
+      if (photo.pathname) {
+        await tx.pendingBlobDeletion.upsert({
+          where: { pathname: photo.pathname },
+          create: { pathname: photo.pathname },
+          update: {},
+        });
+      }
+
+      await tx.professionalPhoto.delete({
+        where: { id: photo.id },
+      });
+    });
 
     res.json({ ok: true });
   });
-  app.get("/professionals/:id", async (req, res) => {
+
+  app.put(
+    "/professional/avatar",
+    express.raw({ type: "image/webp", limit: "1.5mb" }),
+    async (req, res) => {
+      const token: unknown = req.cookies.sid;
+      const session = typeof token === "string"
+        ? await db.session.findUnique({
+            where: { tokenHash: hash(token) },
+            include: { user: { select: { role: true } } },
+          })
+        : null;
+
+      if (!session || session.expiresAt < new Date())
+        return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
+      if (session.user.role !== "PROFESSIONAL")
+        return void res.status(403).json({ error: "Acesso exclusivo para profissionais" });
+      if (!Buffer.isBuffer(req.body) || !req.body.length)
+        return void res.status(400).json({ error: "Envie uma imagem WebP vÃƒÂ¡lida." });
+
+      const professional = await db.professional.findUnique({
+        where: { userId: session.userId },
+        select: { avatarPathname: true },
+      });
+      if (!professional)
+        return void res.status(404).json({ error: "Perfil profissional nÃƒÂ£o encontrado" });
+
+      const stored = await storeProfessionalImage(
+        db,
+        session.userId,
+        req.body,
+        "avatar",
+      );
+
+      try {
+        await db.$transaction(async (tx) => {
+          await tx.professional.update({
+            where: { userId: session.userId },
+            data: { avatarPathname: stored.pathname },
+          });
+
+          if (professional.avatarPathname) {
+            await tx.pendingBlobDeletion.upsert({
+              where: { pathname: professional.avatarPathname },
+              create: { pathname: professional.avatarPathname },
+              update: {},
+            });
+          }
+        });
+      } catch (error) {
+        await db.pendingBlobDeletion.upsert({
+          where: { pathname: stored.pathname },
+          create: { pathname: stored.pathname },
+          update: {},
+        });
+        throw error;
+      }
+
+      res.json({
+        ok: true,
+        avatarUrl: `/api/media/professionals/${session.userId}/avatar`,
+      });
+    },
+  );
+
+  app.get("/media/professionals/:id/avatar", async (req, res) => {
+    const token: unknown = req.cookies.sid;
+    const session = typeof token === "string"
+      ? await db.session.findUnique({
+          where: { tokenHash: hash(token) },
+          select: { userId: true, expiresAt: true },
+        })
+      : null;
+
+    if (!session || session.expiresAt < new Date())
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
+
+    const professional = await db.professional.findUnique({
+      where: { userId: req.params.id },
+      select: {
+        avatarPathname: true,
+        publishedAt: true,
+        user: { select: { role: true, emailVerifiedAt: true } },
+      },
+    });
+
+    if (!professional)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    const isOwner = session.userId === req.params.id;
+    const isPublic =
+      !!professional.publishedAt &&
+      professional.user.role === "PROFESSIONAL" &&
+      !!professional.user.emailVerifiedAt;
+
+    if (!isOwner && !isPublic)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    if (!professional.avatarPathname)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    const image = await readProfessionalImage(
+      db,
+      req.params.id,
+      professional.avatarPathname,
+    );
+
+    res
+      .type("image/webp")
+      .set("Cache-Control", "private, no-store")
+      .set("X-Content-Type-Options", "nosniff")
+      .send(image);
+  });
+  app.get("/media/photos/:id", async (req, res) => {
+    const token: unknown = req.cookies.sid;
+    const session = typeof token === "string"
+      ? await db.session.findUnique({
+          where: { tokenHash: hash(token) },
+          select: { userId: true, expiresAt: true },
+        })
+      : null;
+
+    if (!session || session.expiresAt < new Date())
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
+
+    const photo = await db.professionalPhoto.findUnique({
+      where: { id: req.params.id },
+      select: {
+        pathname: true,
+        professional: {
+          select: {
+            userId: true,
+            publishedAt: true,
+            user: { select: { role: true, emailVerifiedAt: true } },
+          },
+        },
+      },
+    });
+
+    if (!photo)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    const isOwner = session.userId === photo.professional.userId;
+    const isPublic =
+      !!photo.professional.publishedAt &&
+      photo.professional.user.role === "PROFESSIONAL" &&
+      !!photo.professional.user.emailVerifiedAt;
+
+    if (!isOwner && !isPublic)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    if (!photo.pathname)
+      return void res.status(404).json({ error: "Imagem nÃƒÂ£o encontrada" });
+
+    const image = await readProfessionalImage(
+      db,
+      photo.professional.userId,
+      photo.pathname,
+    );
+
+    res
+      .type("image/webp")
+      .set("Cache-Control", "private, no-store")
+      .set("X-Content-Type-Options", "nosniff")
+      .send(image);
+  });  app.get("/professionals/:id", async (req, res) => {
     const token: unknown = req.cookies.sid;
     const session = typeof token === "string"
       ? await db.session.findUnique({
@@ -894,7 +1143,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       });
 
     if (!["CLIENT", "PROFESSIONAL"].includes(session.user.role))
-      return void res.status(403).json({ error: "Acesso não permitido." });
+      return void res.status(403).json({ error: "Acesso nÃƒÂ£o permitido." });
 
     const professional = await db.professional.findFirst({
       where: {
@@ -915,6 +1164,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         latitude: true,
         longitude: true,
         description: true,
+        avatarPathname: true,
         avatarData: true,
         city: true,
         state: true,
@@ -936,7 +1186,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
           },
         },        photos: {
           orderBy: { createdAt: "asc" },
-          select: { id: true, data: true, createdAt: true },
+          select: { id: true, pathname: true, data: true, createdAt: true },
         },
         reviews: {
           orderBy: { createdAt: "desc" },
@@ -951,7 +1201,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       },
     });
 
-    if (!professional) return void res.status(404).json({ error: "Profissional não encontrado" });
+    if (!professional) return void res.status(404).json({ error: "Profissional nÃƒÂ£o encontrado" });
 
     const stats = await db.review.aggregate({
       where: { professionalId: professional.userId },
@@ -959,8 +1209,18 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       _count: { _all: true },
     });
 
+    const { avatarPathname, avatarData, photos, ...publicProfessional } = professional;
+
     res.json({
-      ...professional,
+      ...publicProfessional,
+      avatarUrl: avatarPathname
+        ? `/api/media/professionals/${professional.userId}/avatar`
+        : avatarData ?? null,
+      photos: photos.map(({ id, pathname, data, createdAt }) => ({
+        id,
+        url: pathname ? `/api/media/photos/${id}` : data,
+        createdAt,
+      })),
       rating: stats._avg.rating ?? 0,
       reviewCount: stats._count._all,
     });
@@ -996,7 +1256,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!professional)
-      return void res.status(404).json({ error: "Profissional não encontrado" });
+      return void res.status(404).json({ error: "Profissional nÃƒÂ£o encontrado" });
 
     await db.review.upsert({
       where: {
@@ -1040,13 +1300,13 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     if (data.contactPhone && digits.length < 10) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Informe um telefone válido com DDD.",
+        message: "Informe um telefone vÃƒÂ¡lido com DDD.",
         path: ["contactPhone"],
       });
     }
   });
 
-  // Clientes autenticados podem publicar solicitações de serviço.
+  // Clientes autenticados podem publicar solicitaÃƒÂ§ÃƒÂµes de serviÃƒÂ§o.
   app.post("/service-requests", async (req, res) => {
     const input = serviceRequestSchema.parse(req.body);
     const token: unknown = req.cookies.sid;
@@ -1059,10 +1319,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Entre como cliente para publicar uma solicitação." });
+      return void res.status(401).json({ error: "Entre como cliente para publicar uma solicitaÃƒÂ§ÃƒÂ£o." });
 
     if (session.user.role !== "CLIENT")
-      return void res.status(403).json({ error: "Somente clientes podem publicar solicitações." });
+      return void res.status(403).json({ error: "Somente clientes podem publicar solicitaÃƒÂ§ÃƒÂµes." });
 
     const created = await db.serviceRequest.create({
       data: {
@@ -1089,7 +1349,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     res.status(201).json(created);
   });
 
-  // Profissionais autenticados podem consultar todas as solicitações.
+  // Profissionais autenticados podem consultar todas as solicitaÃƒÂ§ÃƒÂµes.
   // Profissionais consultam chamados abertos sem acesso aos contatos do cliente.
   app.get("/service-requests", async (req, res) => {
     const token: unknown = req.cookies.sid;
@@ -1234,7 +1494,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
                 tradeName: true,
                 category: true,
                 description: true,
-                avatarData: true,
+                avatarPathname: true,
                 city: true,
                 state: true,
                 user: { select: { name: true } },
@@ -1266,7 +1526,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     res.json(requests.map((request) => ({
       ...request,
       interests: request.interests.map((interest) => {
-        const { reviews, ...professional } = interest.professional;
+        const { reviews, avatarPathname, ...professional } = interest.professional;
         const averageRating = reviews.length
           ? reviews.reduce((total, review) => total + review.rating, 0) / reviews.length
           : null;
@@ -1275,6 +1535,9 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
           ...interest,
           professional: {
             ...professional,
+            avatarUrl: avatarPathname
+              ? `/api/media/professionals/${professional.userId}/avatar`
+              : null,
             averageRating,
             reviewCount: reviews.length,
             reviews,
@@ -1762,10 +2025,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Sessão inválida ou expirada." });
+      return void res.status(401).json({ error: "SessÃƒÂ£o invÃƒÂ¡lida ou expirada." });
 
     if (session.user.role !== "CLIENT" && session.user.role !== "PROFESSIONAL")
-      return void res.status(403).json({ error: "Acesso não permitido." });
+      return void res.status(403).json({ error: "Acesso nÃƒÂ£o permitido." });
 
     const requestId = z.string().trim().min(1).max(100).parse(req.params.id);
     const participantWhere = session.user.role === "CLIENT"
@@ -1783,7 +2046,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     });
 
     if (!request)
-      return void res.status(404).json({ error: "Conversa não encontrada ou sem permissão." });
+      return void res.status(404).json({ error: "Conversa nÃƒÂ£o encontrada ou sem permissÃƒÂ£o." });
 
     const now = new Date();
     await db.serviceMessage.deleteMany({
@@ -1831,10 +2094,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         : null;
 
       if (!session || session.expiresAt < new Date())
-        return void res.status(401).json({ error: "Sessão inválida ou expirada." });
+        return void res.status(401).json({ error: "SessÃƒÂ£o invÃƒÂ¡lida ou expirada." });
 
       if (session.user.role !== "CLIENT" && session.user.role !== "PROFESSIONAL")
-        return void res.status(403).json({ error: "Acesso não permitido." });
+        return void res.status(403).json({ error: "Acesso nÃƒÂ£o permitido." });
 
       const requestId = z.string().trim().min(1).max(100).parse(req.params.id);
       const input = z.object({ typing: z.boolean() }).parse(req.body);
@@ -1854,7 +2117,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       });
 
       if (!request)
-        return void res.status(404).json({ error: "Conversa não encontrada ou sem permissão." });
+        return void res.status(404).json({ error: "Conversa nÃƒÂ£o encontrada ou sem permissÃƒÂ£o." });
 
       const typingKey = `${requestId}:${session.userId}`;
 
@@ -1884,10 +2147,10 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         : null;
 
       if (!session || session.expiresAt < new Date())
-        return void res.status(401).json({ error: "Sessão inválida ou expirada." });
+        return void res.status(401).json({ error: "SessÃƒÂ£o invÃƒÂ¡lida ou expirada." });
 
       if (session.user.role !== "CLIENT" && session.user.role !== "PROFESSIONAL")
-        return void res.status(403).json({ error: "Acesso não permitido." });
+        return void res.status(403).json({ error: "Acesso nÃƒÂ£o permitido." });
 
       const requestId = z.string().trim().min(1).max(100).parse(req.params.id);
       const input = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
@@ -1907,7 +2170,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       });
 
       if (!request)
-        return void res.status(404).json({ error: "Conversa não encontrada ou sem permissão." });
+        return void res.status(404).json({ error: "Conversa nÃƒÂ£o encontrada ou sem permissÃƒÂ£o." });
 
       const message = await db.serviceMessage.create({
         data: {
@@ -1994,7 +2257,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         : null;
 
       if (!session || session.expiresAt < new Date())
-        return void res.status(401).json({ error: "Sessão expirada. Entre novamente." });
+        return void res.status(401).json({ error: "SessÃƒÂ£o expirada. Entre novamente." });
 
       const user = session.user;
       if (user.role !== "PROFESSIONAL" || !user.professional)
@@ -2009,11 +2272,11 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         : user.professional.document.replace(/[^0-9a-z]/gi, "").toUpperCase() === normalized;
 
       if (!identifierMatches)
-        return void res.status(401).json({ error: "Dados de confirmação inválidos." });
+        return void res.status(401).json({ error: "Dados de confirmaÃƒÂ§ÃƒÂ£o invÃƒÂ¡lidos." });
 
       if (!user.passwordHash)
         return void res.status(400).json({
-          error: "Esta conta não possui senha cadastrada. Defina uma senha antes de excluir a conta.",
+          error: "Esta conta nÃƒÂ£o possui senha cadastrada. Defina uma senha antes de excluir a conta.",
         });
 
       if (user.lockedUntil && user.lockedUntil > new Date())
@@ -2036,10 +2299,30 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
           });
         }
 
-        return void res.status(401).json({ error: "Dados de confirmação inválidos." });
+        return void res.status(401).json({ error: "Dados de confirmaÃƒÂ§ÃƒÂ£o invÃƒÂ¡lidos." });
       }
 
-      await db.user.delete({ where: { id: session.userId } });
+      const storedPhotos = await db.professionalPhoto.findMany({
+        where: { professionalId: session.userId },
+        select: { pathname: true },
+      });
+
+      const pathnames = [
+        user.professional.avatarPathname,
+        ...storedPhotos.map((photo) => photo.pathname),
+      ].filter((pathname): pathname is string => Boolean(pathname));
+
+      await db.$transaction(async (tx) => {
+        for (const pathname of new Set(pathnames)) {
+          await tx.pendingBlobDeletion.upsert({
+            where: { pathname },
+            create: { pathname },
+            update: {},
+          });
+        }
+
+        await tx.user.delete({ where: { id: session.userId } });
+      });
       res.clearCookie("sid", cookieOpts).json({ ok: true });
     }
   );
@@ -2058,7 +2341,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
       : null;
 
     if (!session || session.expiresAt < new Date())
-      return void res.status(401).json({ error: "Não autenticado" });
+      return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
 
     const { latitude, longitude } = accountLocationSchema.parse(req.body);
     const locationUpdatedAt = new Date();
@@ -2074,7 +2357,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
         data: { latitude, longitude, locationUpdatedAt },
       });
     } else {
-      return void res.status(403).json({ error: "Localização indisponível para esta conta" });
+      return void res.status(403).json({ error: "LocalizaÃƒÂ§ÃƒÂ£o indisponÃƒÂ­vel para esta conta" });
     }
 
     res.json({ ok: true, locationUpdatedAt });
@@ -2088,7 +2371,7 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
           include: { user: { select: { id: true, name: true, role: true } } },
         })
       : null;
-    if (!s || s.expiresAt < new Date()) return void res.status(401).json({ error: "Não autenticado" });
+    if (!s || s.expiresAt < new Date()) return void res.status(401).json({ error: "NÃƒÂ£o autenticado" });
     res.json(s.user);
   });
 
@@ -2098,14 +2381,657 @@ export function createApp(db: PrismaClient, webOrigin: string, googleClientId: s
     res.clearCookie("sid", cookieOpts).json({ ok: true });
   });
 
+  // A URL secreta e uma barreira adicional; a autorizacao real depende da sessao CEO.
+  function validCEOEntry(req: express.Request) {
+    return Boolean(
+      CEO_PANEL_KEY &&
+      CEO_PANEL_KEY.length >= 32 &&
+      req.get("x-ceo-panel-key") === CEO_PANEL_KEY
+    );
+  }
+
+
+
+  async function touchCEOSession(req: express.Request) {
+    const token: unknown = req.cookies.ceo_sid;
+    if (typeof token !== "string") return false;
+
+    const now = new Date();
+    const tokenHash = hash(token);
+
+    const updated = await db.cEOSession.updateMany({
+      where: {
+        tokenHash,
+        expiresAt: { gt: now },
+        lastUsedAt: { gt: new Date(now.getTime() - CEO_IDLE_MS) },
+      },
+      data: { lastUsedAt: now },
+    });
+
+    if (updated.count === 1) return true;
+
+    await db.cEOSession.deleteMany({ where: { tokenHash } });
+    return false;
+  }
+
+  app.post("/ceo/access/request", async (req, res) => {
+    if (!validCEOEntry(req) || !CEO_EMAIL || !CEO_PANEL_PATH) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+
+    await db.cEOAccessToken.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+
+    await db.cEOAccessToken.create({
+      data: { tokenHash: hash(token), expiresAt },
+    });
+
+    const link = `${webOrigin}/ceo/${CEO_PANEL_PATH}#token=${token}`;
+
+    try {
+      await sendMail(
+        CEO_EMAIL,
+        "Acesso seguro ao Painel CEO do Tafeito",
+        link,
+        "ceo"
+      );
+    } catch (error) {
+      await db.cEOAccessToken.deleteMany({
+        where: { tokenHash: hash(token) },
+      });
+      throw error;
+    }
+
+    await db.cEOAccessAudit.create({
+      data: { event: "ACCESS_REQUESTED" },
+    });
+
+    res.json({
+      ok: true,
+      message: "Se a solicitacao for valida, o link sera enviado.",
+    });
+  });
+
+  app.post("/ceo/access/consume", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    const parsed = tokenSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return void res.status(400).json({ error: "Link invalido" });
+    }
+
+    const now = new Date();
+    const tokenHash = hash(parsed.data.token);
+    const challengeToken = randomBytes(32).toString("base64url");
+    const challengeExpires = new Date(now.getTime() + 5 * 60_000);
+
+    const accepted = await db.$transaction(async (tx) => {
+      const consumed = await tx.cEOAccessToken.deleteMany({
+        where: { tokenHash, expiresAt: { gt: now } },
+      });
+
+      if (consumed.count !== 1) return false;
+
+      await tx.cEOAccessChallenge.deleteMany({});
+      await tx.cEOAccessChallenge.create({
+        data: {
+          tokenHash: hash(challengeToken),
+          expiresAt: challengeExpires,
+        },
+      });
+
+      await tx.cEOAccessAudit.create({
+        data: { event: "EMAIL_LINK_VERIFIED" },
+      });
+
+      return true;
+    });
+
+    if (!accepted) {
+      return void res.status(401).json({
+        error: "Link invalido, expirado ou ja utilizado",
+      });
+    }
+
+    res.clearCookie("ceo_sid", cookieOpts);
+    res.cookie("ceo_pre_auth", challengeToken, {
+      ...cookieOpts,
+      maxAge: 5 * 60_000,
+    });
+
+    res.json({ ok: true, stage: "credentials" });
+  });
+
+  app.post(
+    "/ceo/login",
+    rateLimit({
+      windowMs: 15 * 60_000,
+      limit: 5,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }),
+    async (req, res) => {
+      if (!validCEOEntry(req)) {
+        return void res.status(404).json({ error: "Recurso nao encontrado" });
+      }
+
+      const parsed = z.object({
+        username: z.string().trim().min(1).max(64),
+        password: z.string().min(1).max(256),
+      }).safeParse(req.body);
+
+      if (!parsed.success) {
+        return void res.status(400).json({ error: "Credenciais invalidas" });
+      }
+
+      const challenge: unknown = req.cookies.ceo_pre_auth;
+      if (typeof challenge !== "string") {
+        res.clearCookie("ceo_pre_auth", cookieOpts);
+        return void res.status(401).json({ error: "Validacao por e-mail necessaria" });
+      }
+
+      const now = new Date();
+      const challengeHash = hash(challenge);
+
+      const activeChallenge = await db.cEOAccessChallenge.findFirst({
+        where: {
+          tokenHash: challengeHash,
+          expiresAt: { gt: now },
+        },
+      });
+
+      if (!activeChallenge) {
+        await db.cEOAccessChallenge.deleteMany({
+          where: { tokenHash: challengeHash },
+        });
+        res.clearCookie("ceo_pre_auth", cookieOpts);
+        return void res.status(401).json({ error: "Etapa de acesso expirada" });
+      }
+
+      let passwordValid = false;
+
+      if (
+        CEO_USERNAME &&
+        CEO_PASSWORD_HASH?.startsWith("$argon2id$") &&
+        parsed.data.username === CEO_USERNAME
+      ) {
+        try {
+          passwordValid = await argon2.verify(
+            CEO_PASSWORD_HASH,
+            parsed.data.password
+          );
+        } catch {
+          passwordValid = false;
+        }
+      }
+
+      if (!passwordValid) {
+        return void res.status(401).json({ error: "Usuario ou senha invalidos" });
+      }
+
+      const sessionToken = randomBytes(32).toString("base64url");
+      const sessionExpires = new Date(now.getTime() + CEO_SESSION_MS);
+
+      const granted = await db.$transaction(async (tx) => {
+        const consumed = await tx.cEOAccessChallenge.deleteMany({
+          where: {
+            tokenHash: challengeHash,
+            expiresAt: { gt: now },
+          },
+        });
+
+        if (consumed.count !== 1) return false;
+
+        await tx.cEOSession.create({
+          data: {
+            tokenHash: hash(sessionToken),
+            expiresAt: sessionExpires,
+            lastUsedAt: now,
+          },
+        });
+
+        await tx.cEOAccessAudit.create({
+          data: { event: "ACCESS_GRANTED" },
+        });
+
+        return true;
+      });
+
+      if (!granted) {
+        res.clearCookie("ceo_pre_auth", cookieOpts);
+        return void res.status(401).json({ error: "Etapa de acesso expirada" });
+      }
+
+      res.clearCookie("ceo_pre_auth", cookieOpts);
+      res.cookie("ceo_sid", sessionToken, {
+        ...cookieOpts,
+        maxAge: CEO_SESSION_MS,
+      });
+
+      res.json({ ok: true, authenticated: true });
+    }
+  );
+
+  app.get("/ceo/me", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    if (!(await touchCEOSession(req))) {
+      res.clearCookie("ceo_sid", cookieOpts);
+      return void res.status(401).json({ error: "Sessao CEO expirada" });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ authenticated: true, role: "CEO" });
+  });
+
+  app.post("/ceo/logout", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    const session: unknown = req.cookies.ceo_sid;
+    const challenge: unknown = req.cookies.ceo_pre_auth;
+
+    if (typeof session === "string") {
+      await db.cEOSession.deleteMany({
+        where: { tokenHash: hash(session) },
+      });
+    }
+
+    if (typeof challenge === "string") {
+      await db.cEOAccessChallenge.deleteMany({
+        where: { tokenHash: hash(challenge) },
+      });
+    }
+
+    await db.cEOAccessAudit.create({
+      data: { event: "LOGOUT" },
+    });
+
+    res.clearCookie("ceo_sid", cookieOpts);
+    res.clearCookie("ceo_pre_auth", cookieOpts);
+    res.json({ ok: true });
+  });
+
+  app.get("/ceo/dashboard", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    if (!(await touchCEOSession(req))) {
+      res.clearCookie("ceo_sid", cookieOpts);
+      return void res.status(401).json({ error: "Sessao CEO expirada" });
+    }
+
+    const now = new Date();
+    const firstMonth = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+
+    const [
+      clients,
+      professionals,
+      plans,
+      newUsers,
+      professionalList,
+      clientList,
+      requestStatuses,
+      requestsByMonth,
+      interestStatuses,
+      reviews,
+      reviewAverage,
+      audit,
+      activeSessions,
+      activeChallenges,
+    ] = await Promise.all([
+      db.user.count({ where: { role: "CLIENT" } }),
+      db.professional.count(),
+      db.professional.groupBy({
+        by: ["selectedPlan"],
+        _count: { _all: true },
+        _sum: { selectedPlanPriceCents: true },
+      }),
+      db.user.findMany({
+        where: {
+          role: { in: ["CLIENT", "PROFESSIONAL"] },
+          createdAt: { gte: firstMonth },
+        },
+        select: { role: true, createdAt: true },
+      }),
+      db.professional.findMany({
+        orderBy: { user: { createdAt: "desc" } },
+        take: 100,
+        select: {
+          userId: true,
+          tradeName: true,
+          category: true,
+          selectedPlan: true,
+          selectedPlanPriceCents: true,
+          subscriptionStatus: true,
+          subscriptionCancelledAt: true,
+          publishedAt: true,
+          city: true,
+          state: true,
+          user: {
+            select: { name: true, email: true, createdAt: true },
+          },
+        },
+      }),
+      db.user.findMany({
+        where: { role: "CLIENT" },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          createdAt: true,
+          _count: {
+            select: {
+              serviceRequests: true,
+              reviewsGiven: true,
+            },
+          },
+        },
+      }),
+      db.serviceRequest.groupBy({
+        by: ["status"],
+        _count: { _all: true },
+      }),
+      db.serviceRequest.findMany({
+        where: { createdAt: { gte: firstMonth } },
+        select: { createdAt: true, status: true },
+      }),
+      db.serviceRequestInterest.groupBy({
+        by: ["status"],
+        _count: { _all: true },
+      }),
+      db.review.count(),
+      db.review.aggregate({ _avg: { rating: true } }),
+      db.cEOAccessAudit.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 50,
+        select: { event: true, createdAt: true },
+      }),
+      db.cEOSession.count({ where: { expiresAt: { gt: now } } }),
+      db.cEOAccessChallenge.count({ where: { expiresAt: { gt: now } } }),
+    ]);
+
+    const months = Array.from({ length: 12 }, (_, index) => {
+      const date = new Date(
+        now.getFullYear(),
+        now.getMonth() - 11 + index,
+        1
+      );
+
+      const key = `${date.getFullYear()}-${String(
+        date.getMonth() + 1
+      ).padStart(2, "0")}`;
+
+      return {
+        key,
+        label: new Intl.DateTimeFormat("pt-BR", {
+          month: "short",
+          year: "2-digit",
+        }).format(date),
+        clients: 0,
+        professionals: 0,
+        requests: 0,
+      };
+    });
+
+    const monthMap = new Map(months.map((month) => [month.key, month]));
+
+    for (const user of newUsers) {
+      const key = `${user.createdAt.getFullYear()}-${String(
+        user.createdAt.getMonth() + 1
+      ).padStart(2, "0")}`;
+
+      const month = monthMap.get(key);
+      if (!month) continue;
+
+      if (user.role === "CLIENT") month.clients += 1;
+      if (user.role === "PROFESSIONAL") month.professionals += 1;
+    }
+
+    for (const request of requestsByMonth) {
+      const key = `${request.createdAt.getFullYear()}-${String(
+        request.createdAt.getMonth() + 1
+      ).padStart(2, "0")}`;
+
+      const month = monthMap.get(key);
+      if (month) month.requests += 1;
+    }
+
+    const totalEstimatedMonthlyCents = plans.reduce(
+      (sum, plan) => sum + (plan._sum.selectedPlanPriceCents ?? 0),
+      0
+    );
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      totals: { clients, professionals },
+      plans: plans.map((item) => ({
+        name: item.selectedPlan,
+        count: item._count._all,
+        estimatedMonthlyCents: item._sum.selectedPlanPriceCents ?? 0,
+      })),
+      registrations: months,
+      professionalsList: professionalList.map((item) => ({
+        id: item.userId,
+        name: item.user.name,
+        email: item.user.email,
+        tradeName: item.tradeName,
+        category: item.category,
+        plan: item.selectedPlan,
+        priceCents: item.selectedPlanPriceCents,
+        subscriptionStatus: item.subscriptionStatus,
+        subscriptionCancelledAt: item.subscriptionCancelledAt,
+        published: item.publishedAt !== null,
+        createdAt: item.user.createdAt,
+        city: item.city,
+        state: item.state,
+      })),
+      clientsList: clientList.map((item) => ({
+        id: item.id,
+        name: item.name,
+        email: item.email,
+        createdAt: item.createdAt,
+        serviceRequests: item._count.serviceRequests,
+        reviews: item._count.reviewsGiven,
+      })),
+      operations: {
+        requests: requestStatuses.map((item) => ({
+          status: item.status,
+          count: item._count._all,
+        })),
+        interests: interestStatuses.map((item) => ({
+          status: item.status,
+          count: item._count._all,
+        })),
+        requestsByMonth: months.map((item) => ({
+          key: item.key,
+          label: item.label,
+          count: item.requests,
+        })),
+        reviews,
+        averageRating: reviewAverage._avg.rating ?? 0,
+      },
+      finance: {
+        estimatedMonthlyCents: totalEstimatedMonthlyCents,
+        plans: plans.map((item) => ({
+          name: item.selectedPlan,
+          professionals: item._count._all,
+          estimatedMonthlyCents: item._sum.selectedPlanPriceCents ?? 0,
+        })),
+      },
+      security: {
+        activeSessions,
+        pendingChallenges: activeChallenges,
+        audit: audit.map((item) => ({
+          event: item.event,
+          createdAt: item.createdAt,
+        })),
+      },
+      generatedAt: now.toISOString(),
+    });
+  });
+
+  app.patch("/ceo/professionals/:id/plan", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    if (!(await touchCEOSession(req))) {
+      res.clearCookie("ceo_sid", cookieOpts);
+      return void res.status(401).json({ error: "Sessao CEO expirada" });
+    }
+
+    const input = z.object({
+      plan: z.enum(["ESSENCIAL", "PROFISSIONAL", "PREMIUM"]),
+    }).safeParse(req.body);
+
+    if (!input.success) {
+      return void res.status(400).json({ error: "Plano inválido." });
+    }
+
+    const prices = {
+      ESSENCIAL: 4990,
+      PROFISSIONAL: 7990,
+      PREMIUM: 11990,
+    } as const;
+
+    const professional = await db.professional.findUnique({
+      where: { userId: req.params.id },
+      select: { userId: true },
+    });
+
+    if (!professional) {
+      return void res.status(404).json({ error: "Profissional não encontrado." });
+    }
+
+    await db.professional.update({
+      where: { userId: professional.userId },
+      data: {
+        selectedPlan: input.data.plan,
+        selectedPlanPriceCents: prices[input.data.plan],
+      },
+    });
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, plan: input.data.plan });
+  });
+
+  app.post("/ceo/professionals/:id/cancel-subscription", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    if (!(await touchCEOSession(req))) {
+      res.clearCookie("ceo_sid", cookieOpts);
+      return void res.status(401).json({ error: "Sessao CEO expirada" });
+    }
+
+    const professional = await db.professional.findUnique({
+      where: { userId: req.params.id },
+      select: {
+        userId: true,
+        subscriptionStatus: true,
+        subscriptionCancelledAt: true,
+      },
+    });
+
+    if (!professional) {
+      return void res.status(404).json({ error: "Profissional não encontrado." });
+    }
+
+    if (professional.subscriptionStatus !== "CANCELLED") {
+      await db.professional.update({
+        where: { userId: professional.userId },
+        data: {
+          subscriptionStatus: "CANCELLED",
+          subscriptionCancelledAt: new Date(),
+        },
+      });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      subscriptionStatus: "CANCELLED",
+      billingProvider: "NOT_CONFIGURED",
+    });
+  });
+
+  app.delete("/ceo/professionals/:id", async (req, res) => {
+    if (!validCEOEntry(req)) {
+      return void res.status(404).json({ error: "Recurso nao encontrado" });
+    }
+
+    if (!(await touchCEOSession(req))) {
+      res.clearCookie("ceo_sid", cookieOpts);
+      return void res.status(401).json({ error: "Sessao CEO expirada" });
+    }
+
+    const user = await db.user.findUnique({
+      where: { id: req.params.id },
+      include: {
+        professional: {
+          select: {
+            userId: true,
+            avatarPathname: true,
+          },
+        },
+      },
+    });
+
+    if (!user || user.role !== "PROFESSIONAL" || !user.professional) {
+      return void res.status(404).json({ error: "Profissional não encontrado." });
+    }
+
+    const storedPhotos = await db.professionalPhoto.findMany({
+      where: { professionalId: user.id },
+      select: { pathname: true },
+    });
+
+    const pathnames = [
+      user.professional.avatarPathname,
+      ...storedPhotos.map((photo) => photo.pathname),
+    ].filter((pathname): pathname is string => Boolean(pathname));
+
+    await db.$transaction(async (tx) => {
+      for (const pathname of new Set(pathnames)) {
+        await tx.pendingBlobDeletion.upsert({
+          where: { pathname },
+          create: { pathname },
+          update: {},
+        });
+      }
+
+      await tx.user.delete({ where: { id: user.id } });
+    });
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true });
+  });
+
   const onError: ErrorRequestHandler = (err, _req, res, _next) => {
-    if (err instanceof ZodError) return void res.status(400).json({ error: "Dados inválidos", fields: err.flatten().fieldErrors });
+    if (err instanceof ZodError) return void res.status(400).json({ error: "Dados invÃƒÂ¡lidos", fields: err.flatten().fieldErrors });
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")
-      return void res.status(409).json({ error: "Não foi possível concluir o cadastro com esses dados" });
-    if (err?.status && err.status < 500) return void res.status(err.status).json({ error: "Requisição inválida" });
+      return void res.status(409).json({ error: "NÃƒÂ£o foi possÃƒÂ­vel concluir o cadastro com esses dados" });
+    if (err?.status && err.status < 500) return void res.status(err.status).json({ error: "RequisiÃƒÂ§ÃƒÂ£o invÃƒÂ¡lida" });
     console.error(err);
     res.status(500).json({ error: "Erro interno" });
   };
   app.use(onError);
   return app;
 }
+
+
+

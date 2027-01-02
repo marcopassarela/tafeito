@@ -68,6 +68,7 @@ model User {
   serviceRequests ServiceRequest[]
   notifications   Notification[]
   messages        ServiceMessage[]
+  photoKey        UserPhotoKey?
 }
 
 model Session {
@@ -87,7 +88,9 @@ enum ProfessionalPlan {
 
 model Professional {
   selectedPlan            ProfessionalPlan               @default(ESSENCIAL)
-  selectedPlanPriceCents  Int                            @default(2990)
+  selectedPlanPriceCents  Int                            @default(4990)
+  subscriptionStatus      String                         @default("NOT_CONFIGURED")
+  subscriptionCancelledAt DateTime?
   userId                  String                         @id
   tradeName               String
   document                String                         @unique
@@ -97,6 +100,7 @@ model Professional {
   serviceRegion           String?
   description             String?
   avatarData              String?
+  avatarPathname          String?
   city                    String?
   state                   String?
   street                  String?
@@ -123,13 +127,31 @@ model Professional {
 model ProfessionalPhoto {
   id             String       @id @default(cuid())
   professionalId String
-  data           String
+  data           String?
+  pathname       String?
   createdAt      DateTime     @default(now())
   professional   Professional @relation(fields: [professionalId], references: [userId], onDelete: Cascade)
 
   @@index([professionalId, createdAt])
 }
 
+
+model UserPhotoKey {
+  userId       String   @id
+  wrappedKey   String
+  wrapIv       String
+  wrapAuthTag  String
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PendingBlobDeletion {
+  id            String   @id @default(cuid())
+  pathname      String   @unique
+  createdAt     DateTime @default(now())
+  attempts      Int      @default(0)
+  lastAttemptAt DateTime?
+}
 model ProfessionalAvailability {
   id             String       @id @default(cuid())
   professionalId String
@@ -253,5 +275,40 @@ model ServiceMessage {
   sender           User           @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   @@index([serviceRequestId, expiresAt, createdAt])
+  @@index([expiresAt])
+}
+
+model CEOAccessToken {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+model CEOSession {
+  tokenHash   String   @id
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime?
+
+  @@index([expiresAt])
+}
+
+model CEOAccessAudit {
+  id        String   @id @default(cuid())
+  event     String
+  createdAt DateTime @default(now())
+
+  @@index([event, createdAt])
+  @@index([createdAt])
+}
+
+
+model CEOAccessChallenge {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
   @@index([expiresAt])
 }

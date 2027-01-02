@@ -13,7 +13,7 @@ type Professional = {
   serviceRegion: string | null;
   serviceRadius: number;
   description: string | null;
-  avatarData: string | null;
+  avatarUrl: string | null;
   city: string | null;
   state: string | null;
   distanceKm?: number | null;
@@ -44,7 +44,7 @@ type Review = {
 
 type GalleryPhoto = {
   id: string;
-  data: string;
+  url: string;
   createdAt: string;
 };
 
@@ -431,8 +431,8 @@ export default function ProcurarProfissionais() {
               onClick={() => void openProfessional(item)}
             >
               <span className="catalog-card-avatar">
-                {item.avatarData
-                  ? <img src={item.avatarData} alt="" />
+                {item.avatarUrl
+                  ? <img src={item.avatarUrl} alt="" />
                   : <span>{item.tradeName.slice(0, 1).toUpperCase()}</span>}
               </span>
               <span className="catalog-card-content">
@@ -609,8 +609,8 @@ export default function ProcurarProfissionais() {
               <>
                 <div className="catalog-detail-header">
                   <div className="catalog-detail-avatar">
-                    {selected.avatarData
-                      ? <img src={selected.avatarData} alt="" />
+                    {selected.avatarUrl
+                      ? <img src={selected.avatarUrl} alt="" />
                       : selected.tradeName.slice(0, 1).toUpperCase()}
                   </div>
                   <div>
@@ -713,7 +713,7 @@ export default function ProcurarProfissionais() {
                       {selected.photos.map((photo) => (
                         <img
                           key={photo.id}
-                          src={photo.data}
+                          src={photo.url}
                           alt={`Trabalho realizado por ${selected.tradeName}`}
                           loading="lazy"
                         />

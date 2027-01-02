@@ -3,7 +3,7 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { useRouter } from "next/navigation";
-import { api, ApiError } from "@/lib/api";
+import { api, apiUpload, ApiError } from "@/lib/api";
 
 type Profile = {
   tradeName: string;
@@ -18,14 +18,14 @@ type Profile = {
   referencePoint: string;
   serviceRadius: number;
   description: string | null;
-  avatarData: string | null;
+  avatarUrl: string | null;
   selectedPlan: "ESSENCIAL" | "PROFISSIONAL" | "PREMIUM";
   selectedPlanPriceCents: number;
 };
 
 type GalleryPhoto = {
   id: string;
-  data: string;
+  url: string;
   createdAt: string;
 };
 
@@ -73,7 +73,7 @@ const emptyProfile: Profile = {
   referencePoint: "",
   serviceRadius: 50,
   description: "",
-  avatarData: null,
+  avatarUrl: null,
   selectedPlan: "ESSENCIAL",
   selectedPlanPriceCents: 4990,
 };
@@ -103,51 +103,50 @@ function characterCount(value: string) {
   return value.length;
 }
 
-async function compressGalleryImage(file: File): Promise<string> {
+async function compressProfessionalImage(
+  file: File,
+  variant: "avatar" | "gallery",
+): Promise<Blob> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     throw new Error("Escolha uma imagem JPG, PNG ou WEBP.");
   }
-
   if (file.size > 12 * 1024 * 1024) {
     throw new Error("A imagem original deve ter no máximo 12 MB.");
   }
 
   const objectUrl = URL.createObjectURL(file);
-
   try {
     const image = new Image();
     image.src = objectUrl;
     await image.decode();
 
-    let width = image.naturalWidth;
-    let height = image.naturalHeight;
-
-    const maxDimension = 1400;
-    const scale = Math.min(1, maxDimension / Math.max(width, height));
-    width = Math.round(width * scale);
-    height = Math.round(height * scale);
+    const maxDimension = variant === "avatar" ? 900 : 1400;
+    const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    let width = Math.round(image.naturalWidth * scale);
+    let height = Math.round(image.naturalHeight * scale);
 
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
-
     if (!context) throw new Error("Não foi possível processar a imagem.");
 
-    for (let resize = 0; resize < 4; resize++) {
+    for (let resize = 0; resize < 5; resize++) {
       canvas.width = width;
       canvas.height = height;
       context.clearRect(0, 0, width, height);
       context.drawImage(image, 0, 0, width, height);
 
-      for (let quality = 0.82; quality >= 0.42; quality -= 0.08) {
-        const data = canvas.toDataURL("image/jpeg", quality);
-        if (data.length <= 650000) return data;
+      for (const quality of [0.84, 0.78, 0.70, 0.62, 0.54]) {
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/webp", quality),
+        );
+        if (blob && blob.size <= 1_400_000) return blob;
       }
 
       width = Math.round(width * 0.78);
       height = Math.round(height * 0.78);
     }
 
-    throw new Error("Não foi possível reduzir a imagem o suficiente. Escolha outra foto.");
+    throw new Error("Não foi possível reduzir a imagem. Escolha outra foto.");
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -166,7 +165,7 @@ function isComplete(profile: Profile) {
     (profile.referencePoint ?? "").trim() &&
     profile.serviceRadius >= 1 &&
     profile.description?.trim() &&
-    profile.avatarData
+    profile.avatarUrl
   ) && characterCount(profile.description ?? "") <= 200;
 }
 
@@ -219,7 +218,7 @@ export default function PerfilProfissional() {
           referencePoint: data.profile.referencePoint ?? "",
           serviceRadius: data.profile.serviceRadius ?? 50,
           description: data.profile.description ?? "",
-          avatarData: data.profile.avatarData ?? null,
+          avatarUrl: data.profile.avatarUrl ?? null,
           selectedPlan: data.profile.selectedPlan ?? "ESSENCIAL",
           selectedPlanPriceCents: data.profile.selectedPlanPriceCents ?? 4990,
         });
@@ -404,30 +403,32 @@ export default function PerfilProfissional() {
 
   async function selectAvatar(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    try {
+      const image = await compressProfessionalImage(file, "avatar");
+      const result = await apiUpload<{ avatarUrl: string }>(
+        "/professional/avatar",
+        image,
+        "PUT",
+      );
+
+      setProfile((current) => ({ ...current, avatarUrl: result.avatarUrl }));
+      window.dispatchEvent(new Event("tafeito:profile-updated"));
+
+      setNotice({
+        type: "success",
+        title: "Foto atualizada",
+        message: "Sua foto profissional foi armazenada com segurança.",
+      });
+    } catch (err) {
       setNotice({
         type: "error",
-        title: "Formato inválido",
-        message: "Escolha uma imagem JPG, PNG ou WEBP.",
+        title: "Não foi possível atualizar",
+        message: err instanceof Error ? err.message : "Tente novamente.",
       });
-      return;
     }
-
-    if (file.size > 2 * 1024 * 1024) {
-      setNotice({
-        type: "error",
-        title: "Imagem muito grande",
-        message: "A imagem deve ter no máximo 2 MB.",
-      });
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => update("avatarData", String(reader.result));
-    reader.onerror = () => setError("Não foi possível carregar a imagem.");
-    reader.readAsDataURL(file);
   }
 
   function missingFields() {
@@ -443,7 +444,7 @@ export default function PerfilProfissional() {
     if (!profile.referencePoint.trim()) missing.push("Ponto de referência");
     if (!profile.description?.trim()) missing.push("Descrição do trabalho");
     if (characterCount(profile.description ?? "") > 200) missing.push("Descrição com até 200 caracteres");
-    if (!profile.avatarData) missing.push("Foto profissional");
+    if (!profile.avatarUrl) missing.push("Foto profissional");
     if (!Number.isInteger(profile.serviceRadius) || profile.serviceRadius < 1 || profile.serviceRadius > 100) {
       missing.push("Raio de atendimento entre 1 e 100 km");
     }
@@ -466,10 +467,10 @@ export default function PerfilProfissional() {
 
     setPhotoUploading(true);
     try {
-      const data = await compressGalleryImage(file);
-      const result = await api<{ photo: GalleryPhoto; limit: number }>(
+      const data = await compressProfessionalImage(file, "gallery");
+      const result = await apiUpload<{ photo: GalleryPhoto; limit: number }>(
         "/professional/photos",
-        { data }
+        data
       );
 
       setPhotos((current) => [...current, result.photo]);
@@ -545,7 +546,6 @@ export default function PerfilProfissional() {
         referencePoint: profile.referencePoint,
         serviceRadius: profile.serviceRadius,
         description: profile.description,
-        avatarData: profile.avatarData,
       }, "PUT");
       window.dispatchEvent(new Event("tafeito:profile-updated"));
 
@@ -771,8 +771,8 @@ export default function PerfilProfissional() {
       <form className="profile-form dashboard-card" onSubmit={save} noValidate>
         <div className="avatar-editor">
           <div className="avatar-preview">
-            {profile.avatarData
-              ? <img src={profile.avatarData} alt="Foto do profissional" />
+            {profile.avatarUrl
+              ? <img src={profile.avatarUrl} alt="Foto do profissional" />
               : <span>Foto</span>}
           </div>
           <div>
@@ -821,7 +821,7 @@ export default function PerfilProfissional() {
             <div className="professional-gallery-grid">
               {photos.map((photo) => (
                 <div className="professional-gallery-item" key={photo.id}>
-                  <img src={photo.data} alt="Trabalho realizado pelo profissional" loading="lazy" />
+                  <img src={photo.url} alt="Trabalho realizado pelo profissional" loading="lazy" />
                   <button
                     type="button"
                     className="professional-gallery-remove"

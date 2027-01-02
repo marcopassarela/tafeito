@@ -2,6 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { PrismaLibSQL } from "@prisma/adapter-libsql";
 import { createApp } from "./app.js";
 import { createMailer } from "./services/mail.service.js";
+import { processPendingBlobDeletions } from "./services/photo-storage.service.js";
 
 const env = (k: string) => {
   const v = process.env[k];
@@ -26,13 +27,38 @@ async function cleanupExpiredMessages() {
   }
 }
 
-void cleanupExpiredMessages();
+async function cleanupPendingBlobDeletions() {
+  if (process.env.TAFEITO_DISABLE_BLOB === "1") return;
 
-const cleanupTimer = setInterval(() => {
-  void cleanupExpiredMessages();
+  try {
+    await processPendingBlobDeletions(prisma);
+  } catch (error) {
+    console.error("Falha ao processar exclusões pendentes do Blob:", error);
+  }
+}
+
+let maintenanceRunning = false;
+
+async function runMaintenance() {
+  if (maintenanceRunning) return;
+
+  maintenanceRunning = true;
+
+  try {
+    await cleanupExpiredMessages();
+    await cleanupPendingBlobDeletions();
+  } finally {
+    maintenanceRunning = false;
+  }
+}
+
+void runMaintenance();
+
+const maintenanceTimer = setInterval(() => {
+  void runMaintenance();
 }, 60_000);
 
-cleanupTimer.unref();
+maintenanceTimer.unref();
 
 const app = createApp(
   prisma,
